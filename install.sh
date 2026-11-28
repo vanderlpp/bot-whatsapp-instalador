@@ -429,8 +429,8 @@ EOF
     cat >"$SAIDA_TTY" <<'EOF'
 
 Motor do WhatsApp no OpenWA:
-  1) Baileys (padrão)   leve, sem navegador; é o motor da RCCJ
-  2) whatsapp-web.js    padrão do OpenWA; abre um Chromium (pede mais memória); é o motor do VPR
+  1) Baileys (padrão)   leve, sem navegador (recomendado)
+  2) whatsapp-web.js    padrão do OpenWA; abre um Chromium (pede mais memória e processador)
 EOF
     pergunta m "Escolha" "1"
     case "$m" in 2) BOT_MOTOR=whatsapp-web.js ;; *) BOT_MOTOR=baileys ;; esac
