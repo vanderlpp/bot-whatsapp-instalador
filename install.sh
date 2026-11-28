@@ -214,7 +214,14 @@ licenca_confere() {
                 "$(hostname | tr -cd 'A-Za-z0-9._-')" "$(printf '%s' "${VERSAO:-}" | tr -cd 'A-Za-z0-9._-')" |
               curl -s -m 20 -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}' "$url/api/v1/conferir")" || resp=$'\n000'
       cod="${resp##*$'\n'}"; corpo="${resp%$'\n'*}"
-      if [ "$cod" = 200 ] && grep -Eq '"ok": ?true' <<<"$corpo"; then ok "licença válida"; return 0; fi
+      if [ "$cod" = 200 ] && grep -Eq '"ok": ?true' <<<"$corpo"; then
+        # recursos do plano: decidem o que o questionário pergunta (Chatwoot e agenda)
+        LIC_CONHECIDO=1
+        LIC_AGENDA=$(grep -Eo '"agenda": ?true' <<<"$corpo" | wc -l)
+        LIC_CHATWOOT=$(grep -Eo '"chatwoot": ?true' <<<"$corpo" | wc -l)
+        local plano; plano="$(sed -nE 's/.*"plano": ?"([^"]*)".*/\1/p' <<<"$corpo")"
+        ok "licença válida${plano:+ (plano $plano)}"; return 0
+      fi
       motivo="$(sed -nE 's/.*"motivo": ?"([a-z_]+)".*/\1/p' <<<"$corpo")"
       case "$motivo" in
         invalida) aviso "serial não encontrado." ;;
@@ -525,10 +532,15 @@ EOF
 
   # ---- módulos
   echo >"$SAIDA_TTY"
+  # o plano do serial decide o que pode ser instalado: recurso fora do plano nem é perguntado
+  if [ "${LIC_CONHECIDO:-0}" = 1 ] && [ "${LIC_CHATWOOT:-0}" != 1 ]; then
+    BOT_CHATWOOT=nao; info "Chatwoot: não faz parte do plano desta licença."
+  else
   info "Chatwoot: atendimento humano num painel de conversas (pesado: pede de 2 a 4 GB de RAM a mais)."
   [ "$BOT_ACESSO" = dominio ] || info "Sem domínio com HTTPS, o Chatwoot sobe, mas não recebe as conversas do WhatsApp."
   local cw_r=""; [ -n "${BOT_CHATWOOT:-}" ] && cw_r="$BOT_CHATWOOT"
   pergunta cw_r "Instalar o Chatwoot? (s/n)" "n"; BOT_CHATWOOT="$(sim_nao "$cw_r")"
+  fi
   if [ "$BOT_CHATWOOT" = sim ]; then
     [ "$BOT_ACESSO" != dominio ] || pergunta BOT_CW_DOMINIO "Domínio do Chatwoot (ex.: atendimento.cliente.com.br)" ""
     pergunta BOT_CW_NOME "Nome do administrador do Chatwoot" "Administrador"
@@ -539,8 +551,12 @@ EOF
     done
     pergunta_vazio BOT_CW_AGENTES "Outros atendentes (Nome <email>; Nome <email>), vazio = nenhum" ""
   fi
-  local ag_r=""; [ -n "${BOT_AGENDA:-}" ] && ag_r="$BOT_AGENDA"
-  pergunta ag_r "Instalar a agenda (Easy!Appointments)? (s/n)" "n"; BOT_AGENDA="$(sim_nao "$ag_r")"
+  if [ "${LIC_CONHECIDO:-0}" = 1 ] && [ "${LIC_AGENDA:-0}" != 1 ]; then
+    BOT_AGENDA=nao; info "Agenda: não faz parte do plano desta licença."
+  else
+    local ag_r=""; [ -n "${BOT_AGENDA:-}" ] && ag_r="$BOT_AGENDA"
+    pergunta ag_r "Instalar a agenda (Easy!Appointments)? (s/n)" "n"; BOT_AGENDA="$(sim_nao "$ag_r")"
+  fi
   if [ "$BOT_AGENDA" = sim ]; then
     [ "$BOT_ACESSO" != dominio ] || pergunta BOT_AG_DOMINIO "Domínio da agenda (ex.: agenda.cliente.com.br)" ""
     pergunta BOT_AG_SERVICO "Nome do serviço agendado" "Atendimento"
