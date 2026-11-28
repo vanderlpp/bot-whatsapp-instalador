@@ -219,6 +219,10 @@ licenca_confere() {
         LIC_CONHECIDO=1
         LIC_AGENDA=$(grep -Eo '"agenda": ?true' <<<"$corpo" | wc -l)
         LIC_CHATWOOT=$(grep -Eo '"chatwoot": ?true' <<<"$corpo" | wc -l)
+        # token do GHCR: entregue só para esta instalação com serial válido (sem eco, sem arquivo)
+        GHCR_TOKEN_DIRETO="$(curl -s -m 20 -H 'Content-Type: application/json' \
+          --data-binary "{\"serial\":\"$BOT_SERIAL\",\"instalacao\":\"$inst\"}" "$url/api/v1/baixar" \
+          | sed -nE 's/.*"ghcr_token": ?"([^"]+)".*/\1/p')"
         local plano; plano="$(sed -nE 's/.*"plano": ?"([^"]*)".*/\1/p' <<<"$corpo")"
         ok "licença válida${plano:+ (plano $plano)}"; return 0
       fi
@@ -722,12 +726,18 @@ obtem_imagem() { # obtem_imagem imagem   (token só leitura, sem eco; docker log
   info "A imagem do bot é privada. Use um token *classic* do GitHub só com 'read:packages'."
   info "O token não é gravado: o login é desfeito (docker logout) logo depois do download."
   usuario="${BOT_GHCR_USUARIO:-}"
-  pergunta usuario "Usuário do GitHub dono do token" "vanderlpp"
-  # erro comum: colar o token no campo de usuário. Nunca mostrar o valor na tela ou no log.
-  if [[ "$usuario" == ghp_* || "$usuario" == github_pat_* || "${#usuario}" -gt 39 ]]; then
-    erro "isso parece um token, e o campo pede o nome de usuário do GitHub. Revogue esse token em github.com/settings/tokens (ele apareceu na tela)."
+  if [ -z "${GHCR_TOKEN_DIRETO:-}" ]; then
+    pergunta usuario "Usuário do GitHub dono do token" "vanderlpp"
+    # erro comum: colar o token no campo de usuário. Nunca mostrar o valor na tela ou no log.
+    if [[ "$usuario" == ghp_* || "$usuario" == github_pat_* || "${#usuario}" -gt 39 ]]; then
+      erro "isso parece um token, e o campo pede o nome de usuário do GitHub. Revogue esse token em github.com/settings/tokens (ele apareceu na tela)."
+    fi
   fi
-  if [ -n "$TOKEN_ARQ" ]; then
+  if [ -n "${GHCR_TOKEN_DIRETO:-}" ]; then
+    # token entregue pelo servidor de licença (serial válido): nada é perguntado
+    tok="$GHCR_TOKEN_DIRETO"; usuario="${BOT_GHCR_USUARIO:-vanderlpp}"
+    ok "token do GHCR recebido pela licença"
+  elif [ -n "$TOKEN_ARQ" ]; then
     [ -r "$TOKEN_ARQ" ] || erro "não consigo ler $TOKEN_ARQ"
     tok="$(tr -d '\r\n ' <"$TOKEN_ARQ")"
   else
