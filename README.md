@@ -5,7 +5,7 @@ Instalador público do bot de atendimento por WhatsApp (OpenWA, bot e painel em 
 Uso (Ubuntu 24.04, com acesso de administrador):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/vanderlpp/bot-whatsapp-instalador/main/install.sh | sudo bash -s -- --versao 0.2.2
+curl -fsSL https://raw.githubusercontent.com/vanderlpp/bot-whatsapp-instalador/main/install.sh | sudo bash -s -- --versao 0.3.0
 ```
 
-Estado: em teste. A versão do bot é a `0.2.2`, e a imagem é privada no GitHub Container Registry.
+Estado: em teste. A versão do bot é a `0.3.0`, e a imagem é privada no GitHub Container Registry.
