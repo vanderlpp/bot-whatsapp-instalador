@@ -215,9 +215,34 @@ carrega_respostas() {
 }
 etapa_feita() { grep -qx "$1" "$PASTA/.etapas" 2>/dev/null; }
 marca_etapa() { echo "$1" >>"$PASTA/.etapas"; chmod 600 "$PASTA/.etapas"; }
-etapa() { # etapa nome função  (pula se já feita; marca quando termina)
+# ------------------------------------------------------------------ progresso
+declare -A ETAPA_NOME=(
+  [licenca]="Licença" [relogio]="Relógio (NTP.br)" [dependencias]="Docker e dependências"
+  [imagem]="Imagem do bot (GHCR)" [deploy]="Arquivos de instalação" [configuracao]="Configuração"
+  [openwa]="OpenWA (WhatsApp)" [openwa_api]="Sessão e webhook do OpenWA" [firewall]="Firewall"
+  [chatwoot]="Chatwoot (atendimento)" [agenda]="Agenda (Easy!Appointments)" [smtp]="E-mail (SMTP)"
+  [painel]="Painel" [whatsapp]="Conexão do WhatsApp" [teste_whatsapp]="Teste do WhatsApp"
+  [teste_email]="Teste do e-mail")
+ETAPAS_PLANO=()
+monta_plano() { # monta_plano chatwoot(sim|nao) agenda(sim|nao): lista só as etapas que esta instalação usa
+  ETAPAS_PLANO=(licenca relogio dependencias imagem deploy configuracao openwa openwa_api firewall)
+  [ "$1" != sim ] || ETAPAS_PLANO+=(chatwoot)
+  [ "$2" != sim ] || ETAPAS_PLANO+=(agenda)
+  ETAPAS_PLANO+=(smtp painel whatsapp teste_whatsapp teste_email)
+}
+barra() { # barra feitas total  ->  [####----] 40%
+  local f="$1" t="$2" w=30 n
+  [ "$t" -gt 0 ] || t=1
+  n=$((f * w / t))
+  printf '[%s%s] %3d%%' "$(printf '%*s' "$n" '' | tr ' ' '#')" "$(printf '%*s' "$((w - n))" '' | tr ' ' '-')" $((f * 100 / t))
+}
+feitas_do_plano() { local e c=0; for e in "${ETAPAS_PLANO[@]}"; do etapa_feita "$e" && c=$((c + 1)); done; echo "$c"; }
+etapa() { # etapa nome função  (mostra a barra e a fase; pula se já feita; marca quando termina)
   local n="$1"; shift
-  if etapa_feita "$n"; then info "etapa '$n' já feita; pulando"; return 0; fi
+  local nome="${ETAPA_NOME[$n]:-$n}" pos=0 i total="${#ETAPAS_PLANO[@]}"
+  for i in "${!ETAPAS_PLANO[@]}"; do [ "${ETAPAS_PLANO[$i]}" = "$n" ] && pos=$((i + 1)); done
+  if etapa_feita "$n"; then info "$(barra "$(feitas_do_plano)" "$total")  $nome: já feita"; return 0; fi
+  printf '\n%s%s  %s (%s de %s)%s\n' "$C_T" "$(barra "$(feitas_do_plano)" "$total")" "$nome" "$pos" "$total" "$C_0" >&2
   "$@"
   marca_etapa "$n"
 }
@@ -1246,6 +1271,7 @@ instalar() {
     marca_etapa questionario
   fi
   pre_checagem
+  monta_plano "$BOT_CHATWOOT" "$BOT_AGENDA"
   etapa licenca licenca_confere
   etapa relogio ajusta_relogio
   etapa dependencias instala_dependencias
@@ -1265,6 +1291,7 @@ instalar() {
   gera_instalacao_md
   # a senha do SMTP já está em data/smtp.json: não precisa ficar também nas respostas
   BOT_SMTP_SENHA=""; grava_respostas
+  info "instalação concluída: $(barra "${#ETAPAS_PLANO[@]}" "${#ETAPAS_PLANO[@]}")"
   marca_etapa fim
   mostra_resumo
 }
@@ -1416,6 +1443,14 @@ mostrar_chave() {
 estado() {
   precisa_root; acha_pasta
   titulo "$(env_get PROJETO): pacote $(env_get BOT_VERSAO), OpenWA $(env_get OPENWA_VERSAO) ($(env_get ENGINE_TYPE))"
+  # fase da instalação (as etapas são gravadas em .etapas, uma por linha)
+  monta_plano "$(env_get CHATWOOT)" "$(env_get AGENDA)"
+  local e prox=""
+  for e in "${ETAPAS_PLANO[@]}"; do etapa_feita "$e" || { prox="$e"; break; }; done
+  info "instalação: $(barra "$(feitas_do_plano)" "${#ETAPAS_PLANO[@]}")"
+  if [ -n "$prox" ]; then info "fase atual: parada em \"${ETAPA_NOME[$prox]}\" (rode o instalador de novo para retomar)"
+  else info "fase atual: instalação concluída"; fi
+  info "serviços agora:"
   dc ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
   local sid; sid="$(sessao_id)"
   if [ -n "$sid" ]; then
