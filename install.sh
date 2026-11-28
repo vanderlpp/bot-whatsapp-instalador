@@ -183,12 +183,26 @@ mascara() { # tira segredos e mascara telefones de um texto (stdin)
     -e 's/([0-9]{4})[0-9]{2,7}([0-9]{4})/\1****\2/g'
 }
 
+# ------------------------------------------------------------------ licença (serial)
+# Ainda SEM conferência real: não há servidor de licença definido. Quando existir, configure
+# BOT_LICENCA_URL e implemente a chamada aqui (o serial vai no corpo da requisição, nunca na URL).
+# Até lá, esta etapa só avisa; não bloqueia a instalação.
+licenca_confere() {
+  titulo "Licença"
+  if [ -z "${BOT_SERIAL:-}" ]; then aviso "sem serial informado: a instalação segue sem licença."; return 0; fi
+  if [ -z "${BOT_LICENCA_URL:-}" ]; then
+    aviso "serial registrado, mas a conferência online ainda não está configurada: nada foi verificado."
+    return 0
+  fi
+  erro "conferência online configurada, mas a chamada ainda não foi implementada."
+}
+
 # ------------------------------------------------------------------ respostas e etapas (retomada)
 RESP_VARS=(VERSAO BOT_NOME BOT_PASTA BOT_PAINEL_PORTA BOT_ACESSO BOT_LAN_IP BOT_LAN_REDE BOT_DOMINIO BOT_MOTOR BOT_TZ
   BOT_NUMERO_TESTE NUM_TESTE NOTIFY BOT_MARCA BOT_CHATWOOT BOT_CW_DOMINIO BOT_CW_NOME BOT_CW_EMAIL BOT_CW_AGENTES
   BOT_AGENDA BOT_AG_DOMINIO BOT_AG_SERVICO BOT_AG_DURACAO BOT_AG_ATENDENTE BOT_AG_EMAIL BOT_AG_DIAS BOT_AG_HORARIO
   BOT_AG_PAUSA BOT_SMTP_HOST BOT_SMTP_PORTA BOT_SMTP_SEG BOT_SMTP_USUARIO BOT_SMTP_SENHA BOT_SMTP_REMETENTE
-  BOT_ADMIN_EMAIL BOT_LI_AVISO BOT_LI_AVISO_EM OPENWA_PORTA CHATWOOT_PORTA AGENDA_PORTA)
+  BOT_ADMIN_EMAIL BOT_LI_AVISO BOT_LI_AVISO_EM OPENWA_PORTA CHATWOOT_PORTA AGENDA_PORTA BOT_SERIAL)
 grava_respostas() {
   local v
   { echo "# Respostas do questionário (instalação de $(date '+%d/%m/%Y %H:%M')). Contém a senha do SMTP, se houver."
@@ -254,6 +268,27 @@ mostra_log_falha() { # mostra_log_falha serviço...
     printf '\n--- últimas linhas do log de %s (mascarado) ---\n' "$s" >&2
     dc logs --no-color --tail 30 "$s" 2>&1 | mascara >&2 || true
   done
+}
+
+# ------------------------------------------------------------------ requisitos (antes de qualquer pergunta)
+# Dois patamares. Abaixo do mínimo, a instalação para. Entre os dois, segue só com o bot básico.
+REQ_MIN_CPU=2;   REQ_MIN_RAM=2000; REQ_MIN_DISCO=20000
+REQ_FULL_CPU=4;  REQ_FULL_RAM=4000; REQ_FULL_DISCO=40000
+REQ_NIVEL=""
+requisitos_minimos() {
+  titulo "Requisitos da máquina"
+  local cpu ok_min=1 ok_full=1
+  cpu="$(nproc 2>/dev/null || echo 1)"
+  { [ "$cpu" -ge "$REQ_MIN_CPU" ] && [ "$MEM_MB" -ge "$REQ_MIN_RAM" ] && [ "$DISCO_MB" -ge "$REQ_MIN_DISCO" ]; } || ok_min=0
+  { [ "$cpu" -ge "$REQ_FULL_CPU" ] && [ "$MEM_MB" -ge "$REQ_FULL_RAM" ] && [ "$DISCO_MB" -ge "$REQ_FULL_DISCO" ]; } || ok_full=0
+  info "esta máquina: ${cpu} CPU(s), ${MEM_MB} MB de RAM, ${DISCO_MB} MB livres em /"
+  info "mínimo (bot + OpenWA + painel): ${REQ_MIN_CPU} CPUs, ${REQ_MIN_RAM} MB de RAM, ${REQ_MIN_DISCO} MB de disco"
+  info "completo (com Chatwoot e agenda): ${REQ_FULL_CPU} CPUs, ${REQ_FULL_RAM} MB de RAM, ${REQ_FULL_DISCO} MB de disco"
+  if [ "$ok_min" = 0 ]; then
+    erro "esta máquina não atende nem o patamar mínimo. Aumente CPU, RAM ou disco e rode de novo."
+  fi
+  if [ "$ok_full" = 1 ]; then REQ_NIVEL=completo; ok "atende o patamar completo"
+  else REQ_NIVEL=minimo; aviso "atende só o patamar mínimo. Chatwoot e agenda pedem o completo."; fi
 }
 
 # ------------------------------------------------------------------ sistema
@@ -399,6 +434,13 @@ EOF
   esac
   pergunta BOT_MARCA "Nome do bot (aparece no painel e nas mensagens)" "$BOT_NOME"
 
+  # ---- licença (serial). A conferência online ainda não existe: ver licenca_confere.
+  pergunta BOT_SERIAL "Serial de licença (formato XXXX-XXXX-XXXX-XXXX, vazio se ainda não tiver)" ""
+  BOT_SERIAL="$(printf '%s' "$BOT_SERIAL" | tr -d ' ' | tr 'a-z' 'A-Z')"
+  if [ -n "$BOT_SERIAL" ] && ! [[ "$BOT_SERIAL" =~ ^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$ ]]; then
+    aviso "serial fora do formato XXXX-XXXX-XXXX-XXXX."; [ "$SIM" = 1 ] && exit 1; BOT_SERIAL=""
+  fi
+
   # ---- módulos
   echo >"$SAIDA_TTY"
   info "Chatwoot: atendimento humano num painel de conversas (pesado: pede de 2 a 4 GB de RAM a mais)."
@@ -478,16 +520,12 @@ EOF
 # ------------------------------------------------------------------ pré-checagem
 pre_checagem() {
   titulo "Pré-checagem"
-  local falhas=0 mem_min=2000
-  [ "$BOT_MOTOR" = whatsapp-web.js ] && mem_min=3000
-  [ "$BOT_CHATWOOT" = sim ] && mem_min=4000
-  if [ "$MEM_MB" -lt "$mem_min" ]; then
-    if [ "$BOT_CHATWOOT" = sim ]; then aviso "RAM: ${MEM_MB} MB. Com Chatwoot, o recomendado é 4 GB ou mais."
-    else aviso "RAM: ${MEM_MB} MB (recomendado: ${mem_min} MB ou mais)."; fi
-  else ok "RAM: ${MEM_MB} MB"; fi
-  local disco_min=5000; [ "$BOT_CHATWOOT" = sim ] && disco_min=12000
-  if [ "$DISCO_MB" -lt "$disco_min" ]; then aviso "disco livre: ${DISCO_MB} MB (recomendado: ${disco_min} MB ou mais)."
-  else ok "disco livre: ${DISCO_MB} MB"; fi
+  local falhas=0
+  # RAM, CPU e disco já foram conferidos em requisitos_minimos (no início). Aqui: módulos x patamar.
+  if [ "${REQ_NIVEL:-}" = minimo ] && { [ "$BOT_CHATWOOT" = sim ] || [ "$BOT_AGENDA" = sim ]; }; then
+    aviso "Chatwoot e agenda pedem o patamar completo, e esta máquina só atende o mínimo."
+    confirma "Instalar mesmo assim (pode ficar lento ou travar)?" || erro "cancelado. Nada foi instalado."
+  fi
   ok "arquitetura: $(uname -m)"
   if ! etapa_feita painel; then
     porta_livre "$BOT_PAINEL_PORTA" || { aviso "a porta $BOT_PAINEL_PORTA do painel ficou ocupada."; falhas=1; }
@@ -587,6 +625,10 @@ obtem_imagem() { # obtem_imagem imagem   (token só leitura, sem eco; docker log
   info "O token não é gravado: o login é desfeito (docker logout) logo depois do download."
   usuario="${BOT_GHCR_USUARIO:-}"
   pergunta usuario "Usuário do GitHub dono do token" "vanderlpp"
+  # erro comum: colar o token no campo de usuário. Nunca mostrar o valor na tela ou no log.
+  if [[ "$usuario" == ghp_* || "$usuario" == github_pat_* || "${#usuario}" -gt 39 ]]; then
+    erro "isso parece um token, e o campo pede o nome de usuário do GitHub. Revogue esse token em github.com/settings/tokens (ele apareceu na tela)."
+  fi
   if [ -n "$TOKEN_ARQ" ]; then
     [ -r "$TOKEN_ARQ" ] || erro "não consigo ler $TOKEN_ARQ"
     tok="$(tr -d '\r\n ' <"$TOKEN_ARQ")"
@@ -919,9 +961,10 @@ agenda_instala() {
   titulo "Agenda (Easy!Appointments)"
   local arq="$PASTA/segredos/agenda_admin.txt" saida senha tok sid pid dias ini fim pi pf plano
   dc up -d --pull missing agenda-db >/dev/null 2>&1 || dc up -d --pull missing agenda-db
-  espera_saude agenda-db 240 || { mostra_log_falha agenda-db; erro "o banco da agenda não subiu."; }
+  # o MySQL demora alguns minutos na primeira subida (inicialização do banco), sobretudo em VM pequena
+  espera_saude agenda-db 600 || { mostra_log_falha agenda-db; erro "o banco da agenda não subiu."; }
   dc up -d agenda >/dev/null 2>&1 || dc up -d agenda
-  espera_saude agenda 240 || { mostra_log_falha agenda; erro "a agenda não ficou saudável."; }
+  espera_saude agenda 600 || { mostra_log_falha agenda; erro "a agenda não ficou saudável."; }
   if [ ! -f "$arq" ]; then
     saida="$(dc exec -T agenda php index.php console install 2>&1)" || { printf '%s\n' "$saida" | mascara | tail -n 15 >&2; erro "a instalação do Easy!Appointments falhou."; }
     senha="$(printf '%s' "$saida" | sed -nE 's/.*"administrator" \/ "([^"]+)".*/\1/p' | head -n1)"
@@ -1181,6 +1224,7 @@ mostra_resumo() {
 instalar() {
   precisa_root
   confere_sistema
+  requisitos_minimos
   local ret=""
   if ret="$(acha_retomada)"; then
     PASTA="$ret"
@@ -1202,6 +1246,7 @@ instalar() {
     marca_etapa questionario
   fi
   pre_checagem
+  etapa licenca licenca_confere
   etapa relogio ajusta_relogio
   etapa dependencias instala_dependencias
   etapa imagem obtem_imagem "$IMAGEM_BOT:$VERSAO"
