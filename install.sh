@@ -184,17 +184,74 @@ mascara() { # tira segredos e mascara telefones de um texto (stdin)
 }
 
 # ------------------------------------------------------------------ licença (serial)
-# Ainda SEM conferência real: não há servidor de licença definido. Quando existir, configure
-# BOT_LICENCA_URL e implemente a chamada aqui (o serial vai no corpo da requisição, nunca na URL).
-# Até lá, esta etapa só avisa; não bloqueia a instalação.
+# Conferência no servidor de licença (licenca/servidor.py). O serial vai no corpo da requisição, nunca na URL,
+# e não aparece na lista de processos. Sem endereço configurado, a etapa só avisa e não bloqueia.
+# Com endereço, é obrigatória: sem licença válida (ou sem resposta do servidor), a instalação para.
+LICENCA_URL_PADRAO=""   # endereço público do servidor de licença; vazio enquanto não existir
+url_licenca() { local u="${LICENCA_URL_PADRAO:-${BOT_LICENCA_URL:-}}"; printf '%s' "${u%/}"; }
+licenca_url_ok() { # https sempre; http só para endereço interno (teste)
+  case "$1" in https://?*) return 0 ;; esac
+  [[ "$1" =~ ^http://(localhost|127\.[0-9.]+|10\.[0-9.]+|192\.168\.[0-9.]+|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9.]+)(:[0-9]+)?(/.*)?$ ]]
+}
+id_instalacao() { # identifica o servidor sem expor o machine-id
+  local m; m="$(cat "${MACHINE_ID_ARQ:-/etc/machine-id}" 2>/dev/null)"; [ -n "$m" ] || return 1
+  printf 'bot-whatsapp:%s' "$m" | sha256sum | cut -d' ' -f1
+}
 licenca_confere() {
   titulo "Licença"
-  if [ -z "${BOT_SERIAL:-}" ]; then aviso "sem serial informado: a instalação segue sem licença."; return 0; fi
-  if [ -z "${BOT_LICENCA_URL:-}" ]; then
-    aviso "serial registrado, mas a conferência online ainda não está configurada: nada foi verificado."
+  local url inst resp cod corpo motivo tentativa=0
+  url="$(url_licenca)"
+  if [ -z "$url" ]; then
+    if [ -z "${BOT_SERIAL:-}" ]; then aviso "sem serial informado: a instalação segue sem licença."
+    else aviso "serial registrado, mas a conferência online ainda não está configurada: nada foi verificado."; fi
     return 0
   fi
-  erro "conferência online configurada, mas a chamada ainda não foi implementada."
+  licenca_url_ok "$url" || erro "o servidor de licença precisa de HTTPS (HTTP só é aceito em rede interna)."
+  inst="$(id_instalacao)" || erro "não consegui identificar este servidor (/etc/machine-id)."
+  while :; do
+    if [[ "${BOT_SERIAL:-}" =~ ^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$ ]]; then
+      resp="$(printf '{"serial":"%s","instalacao":"%s","servidor":"%s","versao":"%s"}' "$BOT_SERIAL" "$inst" \
+                "$(hostname | tr -cd 'A-Za-z0-9._-')" "$(printf '%s' "${VERSAO:-}" | tr -cd 'A-Za-z0-9._-')" |
+              curl -s -m 20 -H 'Content-Type: application/json' --data-binary @- -w '\n%{http_code}' "$url/api/v1/conferir")" || resp=$'\n000'
+      cod="${resp##*$'\n'}"; corpo="${resp%$'\n'*}"
+      if [ "$cod" = 200 ] && grep -Eq '"ok": ?true' <<<"$corpo"; then ok "licença válida"; return 0; fi
+      motivo="$(sed -nE 's/.*"motivo": ?"([a-z_]+)".*/\1/p' <<<"$corpo")"
+      case "$motivo" in
+        invalida) aviso "serial não encontrado." ;;
+        bloqueada) aviso "esta licença está bloqueada. Fale com o fornecedor." ;;
+        vencida) aviso "esta licença está vencida. Fale com o fornecedor para renovar." ;;
+        outro_servidor) aviso "este serial já está em uso em outro servidor. O fornecedor pode liberar." ;;
+        limite) erro "muitas tentativas deste endereço. Espere 15 minutos e rode de novo." ;;
+        *) erro "o servidor de licença não respondeu como esperado (HTTP ${cod:-000}). Nada foi instalado; rode de novo mais tarde." ;;
+      esac
+    else
+      aviso "informe um serial no formato XXXX-XXXX-XXXX-XXXX."
+    fi
+    tentativa=$((tentativa + 1))
+    if [ "${SIM:-0}" = 1 ] || [ -z "${TTY:-}" ] || [ "$tentativa" -ge 3 ]; then erro "instalação parada: sem licença válida."; fi
+    BOT_SERIAL=""
+    pergunta_vazio BOT_SERIAL "Serial de licença" ""
+    BOT_SERIAL="$(printf '%s' "$BOT_SERIAL" | tr -d ' ' | tr 'a-z' 'A-Z')"
+    [ "${LICENCA_SEM_GRAVAR:-0}" = 1 ] || grava_respostas
+  done
+}
+grava_licenca() { # data/licenca.json: com ele o bot passa a conferir a licença enquanto funciona
+  local url; url="$(url_licenca)"
+  { [ -n "$url" ] && [ -n "${BOT_SERIAL:-}" ]; } || return 0
+  # o serial vai pelo ambiente, para não aparecer na lista de processos
+  LIC_S="$BOT_SERIAL" LIC_U="$url" LIC_I="$(id_instalacao)" jq -n '{url: env.LIC_U, serial: env.LIC_S, instalacao: env.LIC_I}' |
+    grava_arquivo "$PASTA/data/licenca.json" 600 "$BOT_UID:$BOT_GID"
+}
+licenca_da_atualizacao() { # confere antes de mexer em qualquer coisa; sem servidor de licença, não faz nada
+  local arq="$PASTA/data/licenca.json" url_arq=""
+  if [ -f "$arq" ]; then
+    url_arq="$(jq -r '.url // empty' "$arq")"
+    BOT_SERIAL="${BOT_SERIAL:-$(jq -r '.serial // empty' "$arq")}"
+  fi
+  local BOT_LICENCA_URL="${BOT_LICENCA_URL:-$url_arq}"
+  [ -n "$(url_licenca)" ] || return 0
+  LICENCA_SEM_GRAVAR=1 licenca_confere
+  grava_licenca
 }
 
 # ------------------------------------------------------------------ respostas e etapas (retomada)
@@ -460,7 +517,7 @@ EOF
   pergunta BOT_MARCA "Nome do bot (aparece no painel e nas mensagens)" "$BOT_NOME"
 
   # ---- licença (serial). A conferência online ainda não existe: ver licenca_confere.
-  pergunta BOT_SERIAL "Serial de licença (formato XXXX-XXXX-XXXX-XXXX, vazio se ainda não tiver)" ""
+  pergunta_vazio BOT_SERIAL "Serial de licença (formato XXXX-XXXX-XXXX-XXXX, vazio se ainda não tiver)" ""
   BOT_SERIAL="$(printf '%s' "$BOT_SERIAL" | tr -d ' ' | tr 'a-z' 'A-Z')"
   if [ -n "$BOT_SERIAL" ] && ! [[ "$BOT_SERIAL" =~ ^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$ ]]; then
     aviso "serial fora do formato XXXX-XXXX-XXXX-XXXX."; [ "$SIM" = 1 ] && exit 1; BOT_SERIAL=""
@@ -747,6 +804,7 @@ EOF
   # trava de um único número: lista geral preenchida = só ele é atendido
   jq -n --arg n "$NUM_TESTE" '{geral: [$n]}' | grava_arquivo "$PASTA/data/access.json" 600 "$BOT_UID:$BOT_GID"
   [ "$BOT_ACESSO" != dominio ] || gera_caddyfile
+  grava_licenca
   ok ".env, data/config.json e data/access.json gravados (600); só o número de teste é atendido"
 }
 
@@ -1343,6 +1401,7 @@ atualizar() {
   local antiga tmp
   antiga="$(env_get BOT_VERSAO)"
   titulo "Atualizar $(env_get PROJETO): pacote $antiga -> $VERSAO"
+  licenca_da_atualizacao
   obtem_imagem "$IMAGEM_BOT:$VERSAO"
   fazer_backup
   # guarda o que precisa para o --voltar
@@ -1450,6 +1509,8 @@ estado() {
   info "instalação: $(barra "$(feitas_do_plano)" "${#ETAPAS_PLANO[@]}")"
   if [ -n "$prox" ]; then info "fase atual: parada em \"${ETAPA_NOME[$prox]}\" (rode o instalador de novo para retomar)"
   else info "fase atual: instalação concluída"; fi
+  [ ! -f "$PASTA/data/licenca.json" ] ||
+    info "licença: $(dc exec -T bot python licenca_cliente.py estado 2>/dev/null || echo 'não consegui consultar o bot')"
   info "serviços agora:"
   dc ps --format 'table {{.Service}}\t{{.State}}\t{{.Status}}'
   local sid; sid="$(sessao_id)"
