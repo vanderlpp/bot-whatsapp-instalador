@@ -187,7 +187,7 @@ mascara() { # tira segredos e mascara telefones de um texto (stdin)
 # Conferência no servidor de licença (licenca/servidor.py). O serial vai no corpo da requisição, nunca na URL,
 # e não aparece na lista de processos. Sem endereço configurado, a etapa só avisa e não bloqueia.
 # Com endereço, é obrigatória: sem licença válida (ou sem resposta do servidor), a instalação para.
-LICENCA_URL_PADRAO=""   # endereço público do servidor de licença; vazio enquanto não existir
+LICENCA_URL_PADRAO="https://lic.vpr.net.br"   # servidor de licença (sem pastas: o bot acrescenta /api/v1/conferir)
 url_licenca() { local u="${LICENCA_URL_PADRAO:-${BOT_LICENCA_URL:-}}"; printf '%s' "${u%/}"; }
 licenca_url_ok() { # https sempre; http só para endereço interno (teste)
   case "$1" in https://?*) return 0 ;; esac
