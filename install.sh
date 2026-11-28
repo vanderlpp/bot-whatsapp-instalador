@@ -1323,6 +1323,10 @@ instalar() {
     [ -n "$VERSAO" ] || erro "informe a versão do pacote: --versao X (ex.: --versao 1.0.0)"
     valida_versao "$VERSAO" || erro "versão inválida: $VERSAO"
     garante_basicos
+    # o serial vem antes de todas as perguntas: sem licença válida, a instalação para aqui
+    if [ -n "$(url_licenca)" ]; then
+      LICENCA_SEM_GRAVAR=1 licenca_confere
+    fi
     questionario
     mkdir -p "$PASTA"; chmod 700 "$PASTA"
     grava_respostas
