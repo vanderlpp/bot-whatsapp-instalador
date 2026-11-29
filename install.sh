@@ -42,6 +42,7 @@ Ações (sem ação = instalação nova, ou retomada de uma instalação que par
   --atualizar            troca a versão do pacote; faz backup antes e guarda a versão anterior
   --voltar               volta para a versão anterior E restaura o backup feito pelo último --atualizar
   --backup               cópia da instalação em backups/ (para os serviços por alguns segundos)
+  --desinstalar          para e apaga a instalação; pede a licença e a confirmação APAGAR; backup em /var/backups
   --diagnostico          gera um arquivo com serviços, healthchecks e logs, sem segredos e com telefones mascarados
   --conectar             mostra o QR Code (ou o código de pareamento) para ligar o WhatsApp
   --mostrar-chave        mostra a chave de administrador do OpenWA
@@ -78,6 +79,7 @@ while [ $# -gt 0 ]; do
     --atualizar) ACAO=atualizar ;;
     --voltar) ACAO=voltar ;;
     --backup) ACAO=backup ;;
+    --desinstalar) ACAO=desinstalar ;;
     --diagnostico) ACAO=diagnostico ;;
     --conectar) ACAO=conectar ;;
     --mostrar-chave) ACAO=chave ;;
@@ -1550,7 +1552,46 @@ estado() {
   fi
 }
 
+# ------------------------------------------------------------------ desinstalar
+# Só com a licença digitada (quando há servidor de licença) e a confirmação "APAGAR". O backup vai para
+# /var/backups, FORA da pasta da instalação, para não ser apagado junto.
+desinstalar() {
+  precisa_root; acha_pasta
+  [ -n "${TTY:-}" ] || erro "desinstalar pede a licença e a confirmação no terminal; não roda sem perguntas."
+  local nome serial_guardado digitado backup_dir backup
+  nome="$(env_get PROJETO)"
+  titulo "Desinstalar $nome"
+  if [ -f "$PASTA/data/licenca.json" ]; then
+    serial_guardado="$(jq -r '.serial // empty' "$PASTA/data/licenca.json")"
+    pergunta digitado "Digite a licença (serial) desta instalação" ""
+    digitado="$(printf '%s' "$digitado" | tr -d ' ' | tr 'a-z' 'A-Z')"
+    [ -n "$serial_guardado" ] && [ "$digitado" = "$serial_guardado" ] \
+      || erro "a licença digitada não confere. Nada foi alterado."
+  else
+    info "Esta instalação não tem servidor de licença; confirme pelo nome do projeto."
+    pergunta digitado "Digite o nome do projeto ($nome) para continuar" ""
+    [ "$digitado" = "$nome" ] || erro "o nome não confere. Nada foi alterado."
+  fi
+  info "Isto para os serviços e APAGA a pasta $PASTA (conversas, chave do OpenWA, configurações)."
+  info "Um backup completo fica em /var/backups/."
+  local conf; pergunta conf "Para confirmar, digite APAGAR" ""
+  [ "$conf" = APAGAR ] || erro "não confirmado. Nada foi alterado."
+  backup_dir=/var/backups/bot-whatsapp; install -d -m 700 "$backup_dir"
+  backup="$backup_dir/$nome-$(date +%Y%m%d-%H%M%S).tar.gz"
+  tar -czf "$backup" -C "$(dirname "$PASTA")" "$(basename "$PASTA")" 2>/dev/null \
+    || erro "não consegui fazer o backup em $backup. Nada foi apagado."
+  chmod 600 "$backup"
+  ok "backup completo: $backup"
+  [ ! -x "$PASTA/firewall.sh" ] || "$PASTA/firewall.sh" parar >/dev/null 2>&1 || true
+  dc down >/dev/null 2>&1 || true
+  systemctl disable --now "$nome-firewall" >/dev/null 2>&1 || true
+  rm -f "/etc/systemd/system/$nome-firewall.service"; systemctl daemon-reload >/dev/null 2>&1 || true
+  rm -rf "$PASTA"
+  ok "$nome desinstalado. O backup está em $backup (guarde ou apague, conforme o cliente decidir)."
+}
+
 case "$ACAO" in
+  desinstalar) desinstalar ;;
   instalar) instalar ;;
   atualizar) atualizar ;;
   voltar) precisa_root; acha_pasta; voltar_para_backup ;;
