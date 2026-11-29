@@ -825,9 +825,11 @@ INSTALADOR_VERSAO=$INSTALADOR_VERSAO
 EOF
   aplica_versoes
   # config.json do bot: a chave e a sessão entram depois de criadas no OpenWA
+  local cw_inst=false; [ "$BOT_CHATWOOT" = sim ] && cw_inst=true
   jq -n --arg tok "$tok" --arg notify "$NOTIFY" --arg brand "$BOT_MARCA" --arg engine "$BOT_MOTOR" --argjson port "$LISTEN_PORT" \
+    --argjson chatwoot "$cw_inst" \
     '{base_url: "http://openwa:2785", api_key: "", session_id: "", token: $tok, listen_host: "0.0.0.0",
-      listen_port: $port, notify_chat: $notify, brand: $brand, stale_seconds: 900, engine: $engine}' \
+      listen_port: $port, notify_chat: $notify, brand: $brand, stale_seconds: 900, engine: $engine, chatwoot: $chatwoot}' \
     | grava_arquivo "$PASTA/data/config.json" 600 "$BOT_UID:$BOT_GID"
   # trava de um único número: lista geral preenchida = só ele é atendido
   jq -n --arg n "$NUM_TESTE" '{geral: [$n]}' | grava_arquivo "$PASTA/data/access.json" 600 "$BOT_UID:$BOT_GID"
