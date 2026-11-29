@@ -833,6 +833,11 @@ EOF
     | grava_arquivo "$PASTA/data/config.json" 600 "$BOT_UID:$BOT_GID"
   # trava de um único número: lista geral preenchida = só ele é atendido
   jq -n --arg n "$NUM_TESTE" '{geral: [$n]}' | grava_arquivo "$PASTA/data/access.json" 600 "$BOT_UID:$BOT_GID"
+  # fluxo inicial de exemplo (mostra cada tipo de bloco); só se ainda não houver fluxo.json (não sobrescreve)
+  if [ ! -f "$PASTA/data/fluxo.json" ] && [ -f "$PASTA/fluxo-exemplo.json" ]; then
+    grava_arquivo "$PASTA/data/fluxo.json" 600 "$BOT_UID:$BOT_GID" <"$PASTA/fluxo-exemplo.json"
+    ok "fluxo de exemplo gravado em data/fluxo.json (troque os textos pelo painel)"
+  fi
   [ "$BOT_ACESSO" != dominio ] || gera_caddyfile
   grava_licenca
   ok ".env, data/config.json e data/access.json gravados (600); só o número de teste é atendido"
