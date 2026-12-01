@@ -1,17 +1,23 @@
 # Instalador do bot de WhatsApp
 
-Instalador público do bot de atendimento por WhatsApp (OpenWA, bot e painel em Docker). Este repositório guarda só o script de instalação. Não há segredos aqui: a instalação pede o serial de licença, e o acesso à imagem vem do servidor de licença.
+Instalador público do bot de atendimento por WhatsApp (OpenWA, bot e painel em Docker). Este repositório guarda só o script de instalação e o número da última versão liberada. Não há segredos aqui: a instalação pede o serial de licença, e o acesso à imagem vem do servidor de licença.
 
-Uso (Ubuntu 24.04, com acesso de administrador):
+Uso (Ubuntu 22.04+ ou Debian 12+, com acesso de administrador). Instala a última versão liberada, a do arquivo `versao.txt`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/vanderlpp/bot-whatsapp-instalador/main/install.sh | sudo bash
+```
+
+Para instalar uma versão escolhida:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/vanderlpp/bot-whatsapp-instalador/main/install.sh | sudo bash -s -- --versao 0.3.3
 ```
 
-Quem já instalou a `0.3.0` atualiza por aqui (a cópia local do instalador da `0.3.0` ainda pede o token):
+Para atualizar uma instalação, informe sempre a versão:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/vanderlpp/bot-whatsapp-instalador/main/install.sh | sudo bash -s -- --atualizar --versao 0.3.3 --pasta /opt/bot-<nome>
+curl -fsSL https://raw.githubusercontent.com/vanderlpp/bot-whatsapp-instalador/main/install.sh | sudo bash -s -- --atualizar --versao X.Y.Z --pasta /opt/bot-<nome>
 ```
 
-Estado: em teste. A versão do bot é a `0.3.3`, e a imagem é privada no GitHub Container Registry.
+Estado: em teste. A imagem do bot é privada no GitHub Container Registry.

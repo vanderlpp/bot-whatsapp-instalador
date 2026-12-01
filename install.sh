@@ -3,7 +3,8 @@
 # com Chatwoot (atendimento humano), Easy!Appointments (agenda) e Caddy (HTTPS) opcionais.
 # Público e sem segredos. Ubuntu 22.04+ ou Debian 12+, amd64 ou arm64.
 #
-#   Instalar:         curl -fsSL <endereço>/install.sh | sudo bash -s -- --versao 1.0.0
+#   Instalar:         curl -fsSL <endereço>/install.sh | sudo bash                          (última versão)
+#   Instalar outra:   curl -fsSL <endereço>/install.sh | sudo bash -s -- --versao 1.0.0
 #   Atualizar:        sudo bash /opt/bot-<nome>/install.sh --atualizar --versao 1.1.0
 #   Voltar:           sudo bash /opt/bot-<nome>/install.sh --voltar
 #   Backup:           sudo bash /opt/bot-<nome>/install.sh --backup
@@ -20,6 +21,8 @@ umask 077
 INSTALADOR_VERSAO=2
 IMAGEM_BOT="ghcr.io/vanderlpp/bot-whatsapp"
 OPENWA_VERSAO_PADRAO="0.32.1"   # só para a pré-checagem; a versão usada vem do versoes.env da imagem
+# última versão liberada, lida na instalação nova sem --versao (arquivo versao.txt do repositório do instalador)
+URL_ULTIMA_VERSAO="${BOT_URL_VERSAO:-https://raw.githubusercontent.com/vanderlpp/bot-whatsapp-instalador/main/versao.txt}"
 BOT_UID=10001   # dono de data/ no servidor; não é usuário de pessoa
 BOT_GID=10001
 LISTEN_PORT=8090
@@ -49,7 +52,8 @@ Ações (sem ação = instalação nova, ou retomada de uma instalação que par
   --estado               mostra os serviços e o status da sessão do WhatsApp
 
 Opções:
-  --versao X             versão do pacote (obrigatória para instalar e atualizar), ex.: 1.0.0
+  --versao X             versão do pacote, ex.: 1.0.0 (sem ela, a instalação nova usa a última
+                         liberada; no --atualizar é obrigatória)
   --openwa-versao Y      força outra versão do OpenWA (normalmente vem fixa com o pacote)
   --pasta DIR            pasta da instalação (padrão: a pasta deste script, ou /opt/bot-<nome>)
   --token-arquivo F      lê o token do GHCR de um arquivo (no lugar de perguntar)
@@ -411,6 +415,16 @@ garante_basicos() { # o que o questionário e a pré-checagem usam
   info "instalando: ${falta[*]}"
   DEBIAN_FRONTEND=noninteractive apt-get update -qq
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${falta[@]}" >/dev/null
+}
+
+usa_ultima_versao() { # preenche VERSAO com a última liberada; sem conseguir ler, para (não adivinha)
+  local texto="" v
+  texto="$(curl -fsSL --max-time 20 --retry 2 "$URL_ULTIMA_VERSAO" 2>/dev/null)" || texto=""
+  v="${texto%%$'\n'*}"; v="${v//[[:space:]]/}"; v="${v#v}"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || erro "não consegui descobrir a última versão do pacote. Rode de novo informando a versão: --versao X (ex.: curl ... | sudo bash -s -- --versao 1.0.0)"
+  VERSAO="$v"
+  info "sem --versao: instalando a última versão liberada, $VERSAO"
 }
 
 # ------------------------------------------------------------------ questionário (tudo antes de instalar)
@@ -1355,9 +1369,9 @@ instalar() {
     carrega_respostas
     [ -z "$versao_pedida" ] || VERSAO="$versao_pedida"
   else
-    [ -n "$VERSAO" ] || erro "informe a versão do pacote: --versao X (ex.: --versao 1.0.0)"
-    valida_versao "$VERSAO" || erro "versão inválida: $VERSAO"
+    [ -z "$VERSAO" ] || valida_versao "$VERSAO" || erro "versão inválida: $VERSAO"
     garante_basicos
+    [ -n "$VERSAO" ] || usa_ultima_versao
     # o serial vem antes de todas as perguntas: sem licença válida, a instalação para aqui
     if [ -n "$(url_licenca)" ]; then
       LICENCA_SEM_GRAVAR=1 licenca_confere
