@@ -29,6 +29,10 @@ LISTEN_PORT=8090
 NTP_BR="a.ntp.br b.ntp.br c.ntp.br"
 
 # ------------------------------------------------------------------ saída
+# Console do Linux (tela da VM, sem SSH) pode estar em modo 8 bits e mostrar "Ã¡" no lugar de "á".
+# ESC % G liga o modo UTF-8 do console; é só para TERM=linux, os outros terminais não são tocados.
+ajusta_console() { if [ -t 2 ] && [ "${TERM:-}" = linux ]; then printf '\033%%G' >&2; fi; }
+ajusta_console
 if [ -t 2 ]; then C_OK=$'\e[32m'; C_AV=$'\e[33m'; C_ER=$'\e[31m'; C_T=$'\e[1m'; C_0=$'\e[0m'; else C_OK=; C_AV=; C_ER=; C_T=; C_0=; fi
 titulo() { printf '\n%s== %s%s\n' "$C_T" "$*" "$C_0" >&2; }
 info()   { printf '   %s\n' "$*" >&2; }
@@ -203,6 +207,11 @@ id_instalacao() { # identifica o servidor sem expor o machine-id
   local m; m="$(cat "${MACHINE_ID_ARQ:-/etc/machine-id}" 2>/dev/null)"; [ -n "$m" ] || return 1
   printf 'bot-whatsapp:%s' "$m" | sha256sum | cut -d' ' -f1
 }
+normaliza_serial() { # tira o que não é letra nem número (CR, espaços invisíveis, travessão, marcas de colagem) e refaz XXXX-XXXX-XXXX-XXXX
+  local s
+  s="$(printf '%s' "$1" | sed -E 's/\x1b\[[0-9;?]*[A-Za-z~]//g' | tr -cd 'A-Za-z0-9' | tr 'a-z' 'A-Z')"
+  if [ "${#s}" -eq 16 ]; then printf '%s-%s-%s-%s' "${s:0:4}" "${s:4:4}" "${s:8:4}" "${s:12:4}"; else printf '%s' "$1"; fi
+}
 licenca_confere() {
   titulo "Licença"
   local url inst resp cod corpo motivo tentativa=0
@@ -215,6 +224,7 @@ licenca_confere() {
   licenca_url_ok "$url" || erro "o servidor de licença precisa de HTTPS (HTTP só é aceito em rede interna)."
   inst="$(id_instalacao)" || erro "não consegui identificar este servidor (/etc/machine-id)."
   while :; do
+    BOT_SERIAL="$(normaliza_serial "${BOT_SERIAL:-}")"
     if [[ "${BOT_SERIAL:-}" =~ ^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$ ]]; then
       resp="$(printf '{"serial":"%s","instalacao":"%s","servidor":"%s","versao":"%s"}' "$BOT_SERIAL" "$inst" \
                 "$(hostname | tr -cd 'A-Za-z0-9._-')" "$(printf '%s' "${VERSAO:-}" | tr -cd 'A-Za-z0-9._-')" |
@@ -243,12 +253,15 @@ licenca_confere() {
       esac
     else
       aviso "informe um serial no formato XXXX-XXXX-XXXX-XXXX."
+      if [ -n "${BOT_SERIAL:-}" ]; then # só contagens, nunca o serial: ajuda a achar caractere invisível
+        aviso "recebi ${#BOT_SERIAL} caracteres, dos quais $(printf '%s' "$BOT_SERIAL" | tr -cd 'A-Za-z0-9' | wc -c) são letras ou números (o serial tem 16 letras/números e 3 hifens)."
+      fi
     fi
     tentativa=$((tentativa + 1))
     if [ "${SIM:-0}" = 1 ] || [ -z "${TTY:-}" ] || [ "$tentativa" -ge 3 ]; then erro "instalação parada: sem licença válida."; fi
     BOT_SERIAL=""
     pergunta_vazio BOT_SERIAL "Serial de licença" ""
-    BOT_SERIAL="$(printf '%s' "$BOT_SERIAL" | tr -d ' ' | tr 'a-z' 'A-Z')"
+    BOT_SERIAL="$(normaliza_serial "$BOT_SERIAL")"
     [ "${LICENCA_SEM_GRAVAR:-0}" = 1 ] || grava_respostas
   done
 }
@@ -545,7 +558,7 @@ EOF
 
   # ---- licença (serial). A conferência online ainda não existe: ver licenca_confere.
   pergunta_vazio BOT_SERIAL "Serial de licença (formato XXXX-XXXX-XXXX-XXXX, vazio se ainda não tiver)" ""
-  BOT_SERIAL="$(printf '%s' "$BOT_SERIAL" | tr -d ' ' | tr 'a-z' 'A-Z')"
+  BOT_SERIAL="$(normaliza_serial "$BOT_SERIAL")"
   if [ -n "$BOT_SERIAL" ] && ! [[ "$BOT_SERIAL" =~ ^[A-Z0-9]{4}(-[A-Z0-9]{4}){3}$ ]]; then
     aviso "serial fora do formato XXXX-XXXX-XXXX-XXXX."; [ "$SIM" = 1 ] && exit 1; BOT_SERIAL=""
   fi
