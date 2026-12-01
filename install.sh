@@ -29,21 +29,50 @@ LISTEN_PORT=8090
 NTP_BR="a.ntp.br b.ntp.br c.ntp.br"
 
 # ------------------------------------------------------------------ saída
-# Acentos: o console do Linux (tela da VM) e terminais sem UTF-8 mostram "Ã¡" no lugar de "á", e o instalador
-# não tem como saber qual é o terminal de quem está do outro lado. Então só escreve acentos quando o idioma do
-# sistema é UTF-8 e o terminal não é o console do Linux; nos outros casos tira os acentos (instalação, licença).
+# Acentos: o console do Linux (tela da VM) e terminais sem UTF-8 mostram "Ã¡" no lugar de "á". Nem o idioma nem o
+# TERM dizem isso com certeza, então o instalador pergunta ao próprio terminal: escreve um "é" e pede a posição do
+# cursor (ESC [ 6 n). Se o cursor andou 1 coluna, o terminal entende UTF-8 e a saída leva acentos; se andou 2, ou se
+# o terminal não responde, a saída vai sem acentos. Sem terminal (saída redirecionada), vale o idioma do sistema.
 # Forçar: BOT_ACENTOS=sim ou BOT_ACENTOS=nao, ou as opções --com-acentos / --sem-acentos.
 SEM_ACENTO=0
+sonda_utf8() { # 0 = o terminal entende UTF-8; 1 = não entende; 2 = não deu para saber
+  local ant resp="" col
+  [ -r /dev/tty ] && [ -w /dev/tty ] || return 2
+  ant="$(stty -g </dev/tty 2>/dev/null)" || return 2
+  stty -echo -icanon </dev/tty 2>/dev/null || return 2
+  printf '\r\xc3\xa9\033[6n' >/dev/tty 2>/dev/null || true
+  IFS= read -rs -t 2 -d R resp </dev/tty 2>/dev/null || true
+  stty "$ant" </dev/tty 2>/dev/null || true
+  printf '\r\033[K' >/dev/tty 2>/dev/null || true
+  col="${resp##*;}"
+  case "$col" in 2) return 0 ;; 3) return 1 ;; *) return 2 ;; esac
+}
 decide_acentos() {
   case "${BOT_ACENTOS:-}" in sim) SEM_ACENTO=0; return 0 ;; nao) SEM_ACENTO=1; return 0 ;; esac
-  local cm; cm="$(locale charmap 2>/dev/null || true)"
-  case "${cm^^}" in UTF-8|UTF8) SEM_ACENTO=0 ;; *) SEM_ACENTO=1 ;; esac
-  [ "${TERM:-}" != linux ] || SEM_ACENTO=1
+  local r=2 cm
+  if [ -t 2 ]; then
+    if sonda_utf8; then r=0; else r=$?; fi
+    [ "$r" = 0 ] && SEM_ACENTO=0 || SEM_ACENTO=1
+  else
+    cm="$(locale charmap 2>/dev/null || true)"
+    case "${cm^^}" in UTF-8|UTF8) SEM_ACENTO=0 ;; *) SEM_ACENTO=1 ;; esac
+  fi
   return 0
 }
 SA_SED='s/á\|à\|â\|ã\|ä/a/g;s/Á\|À\|Â\|Ã\|Ä/A/g;s/é\|è\|ê\|ë/e/g;s/É\|È\|Ê\|Ë/E/g;s/í\|ì\|î\|ï/i/g;s/Í\|Ì\|Î\|Ï/I/g;s/ó\|ò\|ô\|õ\|ö/o/g;s/Ó\|Ò\|Ô\|Õ\|Ö/O/g;s/ú\|ù\|û\|ü/u/g;s/Ú\|Ù\|Û\|Ü/U/g;s/ç/c/g;s/Ç/C/g;s/ñ/n/g;s/Ñ/N/g;s/º/o/g;s/ª/a/g'
 sa() { if [ "$SEM_ACENTO" = 1 ]; then printf '%s' "$1" | LC_ALL=C sed "$SA_SED"; else printf '%s' "$1"; fi; }   # texto
 sa_filtro() { if [ "$SEM_ACENTO" = 1 ]; then LC_ALL=C sed "$SA_SED"; else cat; fi; }                           # entrada padrão
+limpa_entrada() { # resposta digitada: aplica Backspace (^H e DEL) e tira CR, ESC e sequências de teclas
+  printf '%s' "$1" | LC_ALL=C sed -E ':a; s/[^\x08\x7f][\x08\x7f]//; ta; s/\x1b\[[0-9;?]*[A-Za-z~]//g; s/\x1b[()][0-9A-Za-z]//g' | LC_ALL=C tr -d '\000-\037\177'
+}
+# Lê uma linha do terminal para RESPOSTA. Usa o readline (read -e), que apaga com Backspace tanto ^H quanto DEL e
+# aceita setas; o "read" simples deixava o byte do Backspace na resposta (o teclado manda ^H, o terminal espera DEL).
+leitura() { # leitura "prompt" [secreta]
+  local r="" opts=(-e -r)
+  if [ "${2:-}" = secreta ]; then opts+=(-s); fi
+  IFS= read "${opts[@]}" -p "$1" r <"$TTY" 2>"$TTY" || true
+  RESPOSTA="$(limpa_entrada "$r")"
+}
 decide_acentos
 if [ -t 2 ]; then C_OK=$'\e[32m'; C_AV=$'\e[33m'; C_ER=$'\e[31m'; C_T=$'\e[1m'; C_0=$'\e[0m'; else C_OK=; C_AV=; C_ER=; C_T=; C_0=; fi
 titulo() { printf '\n%s== %s%s\n' "$C_T" "$(sa "$*")" "$C_0" >&2; }
@@ -76,7 +105,7 @@ Opções:
   --sem-login            não faz login no GHCR (a imagem já está no Docker desta máquina)
   --sem-parar            no --backup, copia sem parar os serviços
   --nao-mostrar-segredos não mostra senhas nem chaves no fim
-  --sem-acentos          escreve sem acentos (padrão no console do Linux e quando o idioma não é UTF-8)
+  --sem-acentos          escreve sem acentos (padrão quando o terminal não prova que entende UTF-8)
   --com-acentos          escreve com acentos mesmo assim (só se o terminal for UTF-8)
   -y, --sim             não pergunta: usa as variáveis abaixo (e os padrões)
   -h, --ajuda            esta ajuda
@@ -139,26 +168,34 @@ pergunta() { # pergunta VAR "texto" "padrão"   (variável já preenchida = não
     [ -n "$padrao" ] || [ "${PODE_VAZIO:-0}" = 1 ] || erro "falta $var (sem terminal para perguntar; use a variável $var)"
     printf -v "$var" '%s' "$padrao"; return 0
   fi
-  if [ -n "$padrao" ]; then printf '%s [%s]: ' "$(sa "$texto")" "$(sa "$padrao")" >"$TTY"; else printf '%s: ' "$(sa "$texto")" >"$TTY"; fi
-  IFS= read -r resp <"$TTY" || true
+  if [ -n "$padrao" ]; then leitura "$(sa "$texto") [$(sa "$padrao")]: "; else leitura "$(sa "$texto"): "; fi
+  resp="$RESPOSTA"
   printf -v "$var" '%s' "${resp:-$padrao}"
 }
 pergunta_vazio() { PODE_VAZIO=1 pergunta "$@"; }
 pergunta_secreta() { # pergunta_secreta VAR "texto"
-  local var="$1" texto="$2" resp
+  local var="$1" texto="$2"
   if [ -n "${!var:-}" ]; then return 0; fi
   [ -n "$TTY" ] || erro "sem terminal para pedir: $texto"
-  printf '%s: ' "$(sa "$texto")" >"$TTY"
-  IFS= read -rs resp <"$TTY" || true
+  leitura "$(sa "$texto"): " secreta
   printf '\n' >"$TTY"
-  printf -v "$var" '%s' "$resp"
+  printf -v "$var" '%s' "$RESPOSTA"
 }
 confirma() { # confirma "texto" [padrão s|n]
   local r padrao="${2:-s}"
   if [ "$SIM" = 1 ] || [ -z "$TTY" ]; then [ "$padrao" = s ]; return; fi
-  if [ "$padrao" = s ]; then printf '%s [S/n]: ' "$(sa "$1")" >"$TTY"; else printf '%s [s/N]: ' "$(sa "$1")" >"$TTY"; fi
-  IFS= read -r r <"$TTY" || true
+  if [ "$padrao" = s ]; then leitura "$(sa "$1") [S/n]: "; else leitura "$(sa "$1") [s/N]: "; fi
+  r="$RESPOSTA"
   if [ "$padrao" = s ]; then [[ ! "$r" =~ ^[nN] ]]; else [[ "$r" =~ ^[sSyY] ]]; fi
+}
+pergunta_valida() { # pergunta_valida VAR "texto" "padrão" "regex" "mensagem": pergunta de novo até a resposta servir
+  local var="$1" texto="$2" padrao="$3" re="$4" msg="$5"
+  while :; do
+    pergunta "$var" "$texto" "$padrao"
+    [[ "${!var}" =~ $re ]] && return 0
+    if [ "$SIM" = 1 ] || [ -z "$TTY" ]; then erro "$msg: ${!var}"; fi
+    aviso "$msg: ${!var}"; printf -v "$var" '%s' ""
+  done
 }
 sim_nao() { case "${1,,}" in s|sim|y|yes|1) echo sim ;; *) echo nao ;; esac; }
 
@@ -483,7 +520,9 @@ questionario() {
   while :; do
     pergunta BOT_NOME "Nome do cliente (letras minúsculas, números e -)" ""
     [[ "$BOT_NOME" =~ ^[a-z0-9][a-z0-9-]{1,29}$ ]] && break
-    aviso "nome inválido: use de 2 a 30 caracteres a-z, 0-9 e -."; [ "$SIM" = 1 ] && exit 1; BOT_NOME=""
+    aviso "nome inválido: use de 2 a 30 caracteres a-z, 0-9 e -."
+    [ -z "$BOT_NOME" ] || aviso "bytes recebidos (hexadecimal): $(printf '%s' "$BOT_NOME" | od -An -tx1 | tr -s ' \n' ' ')"
+    [ "$SIM" = 1 ] && exit 1; BOT_NOME=""
   done
   pergunta BOT_PASTA "Pasta da instalação" "/opt/bot-$BOT_NOME"
   PASTA="$BOT_PASTA"
@@ -533,8 +572,7 @@ EOF
       redd="$(python3 -c 'import ipaddress,sys;print(ipaddress.ip_interface(sys.argv[1]).network)' "$redd" 2>/dev/null || echo "$redd")"
       pergunta BOT_LAN_REDE "Rede local que pode abrir o painel" "$redd" ;;
     dominio)
-      pergunta BOT_DOMINIO "Domínio do painel (ex.: painel.cliente.com.br)" ""
-      [[ "$BOT_DOMINIO" =~ ^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$ ]] || erro "domínio inválido: $BOT_DOMINIO" ;;
+      pergunta_valida BOT_DOMINIO "Domínio do painel (ex.: painel.cliente.com.br)" "" '^[A-Za-z0-9.-]+\.[A-Za-z]{2,}$' "domínio inválido" ;;
     servidor) ;;
     *) erro "BOT_ACESSO inválido: $BOT_ACESSO (local, dominio ou servidor)" ;;
   esac
@@ -563,14 +601,16 @@ EOF
     [ "${#NUM_TESTE}" -ge 12 ] && [ "${#NUM_TESTE}" -le 15 ] && break
     aviso "número inválido."; [ "$SIM" = 1 ] && exit 1; BOT_NUMERO_TESTE=""
   done
-  pergunta BOT_AVISOS "Para onde vão os avisos à equipe (número com DDD ou ID de grupo ...@g.us)" "$NUM_TESTE"
-  case "$BOT_AVISOS" in
-    *@g.us|*@c.us) NOTIFY="$BOT_AVISOS" ;;
-    *) local na; na="$(printf '%s' "$BOT_AVISOS" | tr -cd '0-9')"
-       { [ "${#na}" -eq 10 ] || [ "${#na}" -eq 11 ]; } && na="55$na"
-       [ "${#na}" -ge 12 ] || erro "destino dos avisos inválido: $BOT_AVISOS"
-       NOTIFY="$na@c.us" ;;
-  esac
+  while :; do
+    pergunta BOT_AVISOS "Para onde vão os avisos à equipe (número com DDD ou ID de grupo ...@g.us)" "$NUM_TESTE"
+    case "$BOT_AVISOS" in
+      *@g.us|*@c.us) NOTIFY="$BOT_AVISOS"; break ;;
+      *) local na; na="$(printf '%s' "$BOT_AVISOS" | tr -cd '0-9')"
+         { [ "${#na}" -eq 10 ] || [ "${#na}" -eq 11 ]; } && na="55$na"
+         if [ "${#na}" -ge 12 ]; then NOTIFY="$na@c.us"; break; fi ;;
+    esac
+    aviso "destino dos avisos inválido: $BOT_AVISOS"; [ "$SIM" = 1 ] && exit 1; BOT_AVISOS=""
+  done
   pergunta BOT_MARCA "Nome do bot (aparece no painel e nas mensagens)" "$BOT_NOME"
 
   # ---- licença (serial). A conferência online ainda não existe: ver licenca_confere.
@@ -610,13 +650,11 @@ EOF
   if [ "$BOT_AGENDA" = sim ]; then
     [ "$BOT_ACESSO" != dominio ] || pergunta BOT_AG_DOMINIO "Domínio da agenda (ex.: agenda.cliente.com.br)" ""
     pergunta BOT_AG_SERVICO "Nome do serviço agendado" "Atendimento"
-    pergunta BOT_AG_DURACAO "Duração de cada horário (minutos)" "30"
-    [[ "$BOT_AG_DURACAO" =~ ^[0-9]+$ ]] || erro "duração inválida: $BOT_AG_DURACAO"
+    pergunta_valida BOT_AG_DURACAO "Duração de cada horário (minutos)" "30" '^[0-9]+$' "duração inválida"
     pergunta BOT_AG_ATENDENTE "Nome de quem atende" "Atendente"
     pergunta BOT_AG_EMAIL "E-mail de quem atende" "${BOT_CW_EMAIL:-atendente@exemplo.com.br}"
     pergunta BOT_AG_DIAS "Dias de atendimento (seg-sex ou seg-sab)" "seg-sex"
-    pergunta BOT_AG_HORARIO "Horário (início-fim)" "09:00-18:00"
-    [[ "$BOT_AG_HORARIO" =~ ^[0-2][0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]$ ]] || erro "horário inválido: $BOT_AG_HORARIO"
+    pergunta_valida BOT_AG_HORARIO "Horário (início-fim)" "09:00-18:00" '^[0-2][0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]$' "horário inválido"
     pergunta_vazio BOT_AG_PAUSA "Intervalo (início-fim), vazio = sem intervalo" "12:00-13:00"
   fi
 
@@ -626,8 +664,7 @@ EOF
   pergunta_vazio BOT_SMTP_HOST "Servidor SMTP (vazio = sem e-mail)" ""
   if [ -n "$BOT_SMTP_HOST" ]; then
     pergunta BOT_SMTP_PORTA "Porta SMTP" "587"
-    pergunta BOT_SMTP_SEG "Segurança (starttls, ssl ou none)" "starttls"
-    case "$BOT_SMTP_SEG" in starttls|ssl|none) ;; *) erro "segurança SMTP inválida: $BOT_SMTP_SEG" ;; esac
+    pergunta_valida BOT_SMTP_SEG "Segurança (starttls, ssl ou none)" "starttls" '^(starttls|ssl|none)$' "segurança SMTP inválida"
     pergunta_vazio BOT_SMTP_USUARIO "Usuário SMTP (vazio = sem login)" ""
     [ -z "$BOT_SMTP_USUARIO" ] || pergunta_secreta BOT_SMTP_SENHA "Senha SMTP (não aparece na tela)"
     pergunta BOT_SMTP_REMETENTE "Remetente (ex.: Painel <painel@cliente.com.br>)" ""
@@ -641,8 +678,7 @@ EOF
     else BOT_LI_AVISO=nao; aviso "instalação sem perguntas: leitura do aviso não confirmada (BOT_LI_AVISO=sim confirma)."; fi
   else
     local li=""
-    printf '%s' 'Digite "li" para confirmar que leu o aviso e o termo: ' >"$TTY"
-    IFS= read -r li <"$TTY" || true
+    leitura "$(sa 'Digite "li" para confirmar que leu o aviso e o termo: ')"; li="$RESPOSTA"
     if [[ "${li,,}" =~ ^li$|^sim$|^s$ ]]; then BOT_LI_AVISO=sim; else BOT_LI_AVISO=nao; aviso "leitura não confirmada; a instalação continua."; fi
   fi
   BOT_LI_AVISO_EM="$(date '+%d/%m/%Y %H:%M')"
@@ -1195,8 +1231,26 @@ grava_smtp() {
 sessao_id() { jq -r '.session_id // ""' "$PASTA/data/config.json"; }
 sessao_status() { ow GET "/api/sessions/$1"; local s; s="$(ow_json .status)"; ow_fim; printf '%s' "$s"; }
 
+# O QR Code só cabe como blocos UTF-8 (meia altura): n módulos = n colunas e (n+1)/2 linhas, mais ~5 linhas de texto.
+# Em modo só com cores (ANSI) seriam 2n colunas e n linhas, o que não cabe em tela nenhuma comum. Terminal sem
+# UTF-8 (acentos trocados) mostra os blocos quebrados. Nesses casos o caminho é o código de 8 letras.
+QR_MOTIVO=""
+tela_cabe_qr() { # tela_cabe_qr [módulos]  (sem o número, usa 65, o maior QR do WhatsApp)
+  local n="${1:-65}" lin="" col="" nl nc
+  QR_MOTIVO=""
+  if [ "$SEM_ACENTO" = 1 ]; then QR_MOTIVO="este terminal não mostra direito os blocos do QR Code"; return 1; fi
+  read -r lin col < <(stty size </dev/tty 2>/dev/null) || true
+  if [[ "$lin" =~ ^[0-9]+$ ]] && [[ "$col" =~ ^[0-9]+$ ]]; then
+    nl=$(( (n + 1) / 2 + 5 )); nc=$n
+    if [ "$lin" -lt "$nl" ] || [ "$col" -lt "$nc" ]; then
+      QR_MOTIVO="o QR Code precisa de $nl linhas por $nc colunas e esta tela tem $lin por $col"; return 1
+    fi
+  fi
+  return 0
+}
+
 conectar_whatsapp() {
-  local sid modo st t=0 ultimo="" qr png
+  local sid modo st t=0 ultimo="" qr png avisou_qr=0
   sid="$(sessao_id)"; [ -n "$sid" ] || erro "sessão não encontrada no config.json."
   titulo "Conectar o WhatsApp"
   st="$(sessao_status "$sid")"
@@ -1204,14 +1258,15 @@ conectar_whatsapp() {
   modo="${BOT_CONECTAR:-}"
   if [ -z "$modo" ]; then
     if [ "$SIM" = 1 ] || [ -z "$TTY" ]; then modo=depois; else
-      [ "$SEM_ACENTO" != 1 ] || [ "${TERM:-}" != linux ] || aviso "neste console o QR Code pode sair torto: o código de 8 letras (opção 2) funciona em qualquer tela."
+      local pe=1
+      if ! tela_cabe_qr; then pe=2; aviso "$QR_MOTIVO. Por isso o padrão passou para a opção 2, o código de 8 letras, que funciona em qualquer tela."; fi
       sa_filtro >"$TTY" <<'EOF'
 Como ligar o número do WhatsApp ao bot?
-  1) QR Code aqui no terminal (padrão): WhatsApp > Aparelhos conectados > Conectar aparelho
+  1) QR Code aqui no terminal: WhatsApp > Aparelhos conectados > Conectar aparelho
   2) Código de 8 letras: WhatsApp > Aparelhos conectados > Conectar com número de telefone
   3) Depois (sudo bash install.sh --conectar)
 EOF
-      local e=""; pergunta e "Escolha" "1"
+      local e=""; pergunta e "Escolha" "$pe"
       case "$e" in 2) modo=codigo ;; 3) modo=depois ;; *) modo=qr ;; esac
     fi
   fi
@@ -1240,10 +1295,17 @@ EOF
             printf '%s' "${qr#data:image/png;base64,}" | base64 -d >"$png" 2>/dev/null || true
             local txt; txt="$(zbarimg -q --raw "$png" 2>/dev/null | head -n1)" || true
             if [ -n "$txt" ]; then
-              printf '\e[2J\e[H' >"$SAIDA_TTY"
-              printf 'Escaneie com o WhatsApp do número do bot (Aparelhos conectados > Conectar aparelho).\nO código muda sozinho a cada ~20 s. Esperando a conexão...\n\n' | sa_filtro >"$SAIDA_TTY"
-              # sem UTF-8 no terminal, os blocos do QR saem quebrados: usa o modo só com cores (ANSI)
-              if [ "$SEM_ACENTO" = 1 ]; then qrencode -t ANSI -m 2 "$txt" >"$SAIDA_TTY"; else qrencode -t ANSIUTF8 -m 2 "$txt" >"$SAIDA_TTY"; fi
+              if tela_cabe_qr "$(qrencode -t ASCII -m 2 "$txt" 2>/dev/null | wc -l)"; then
+                printf '\e[2J\e[H' >"$SAIDA_TTY"
+                printf 'Escaneie com o WhatsApp do número do bot (Aparelhos conectados > Conectar aparelho).\nO código muda sozinho a cada ~20 s. Esperando a conexão...\n\n' | sa_filtro >"$SAIDA_TTY"
+                qrencode -t ANSIUTF8 -m 2 "$txt" >"$SAIDA_TTY"
+              elif [ "$avisou_qr" = 0 ]; then
+                avisou_qr=1
+                aviso "não vou desenhar o QR Code: $QR_MOTIVO."
+                info "Para ligar o WhatsApp: rode  sudo bash $PASTA/install.sh --conectar  e escolha a opção 2 (código de 8 letras),"
+                info "ou abra um terminal maior (por SSH, por exemplo) e escolha a opção 1."
+                rm -f "$png"; return 0
+              fi
               rm -f "$png"
             else
               aviso "não consegui desenhar o QR no terminal; a imagem está em $png"
