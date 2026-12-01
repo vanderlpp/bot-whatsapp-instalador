@@ -1320,32 +1320,55 @@ EOF
 }
 
 # ------------------------------------------------------------------ testes de fumaça
+# Espera o bot registrar uma mensagem recebida do número de teste e uma resposta enviada (qualquer texto serve),
+# só nas linhas novas do events.jsonl (depois de n0). Uma sessão recém-conectada pode demorar vários minutos para
+# entregar as mensagens enquanto o OpenWA sincroniza o histórico, por isso a espera é longa e mostra o andamento.
+ESPERA_REC=""; ESPERA_ENV=""
+espera_oi() { # espera_oi arquivo máscara n0 segundos   (ESPERA_PASSO = segundos entre as conferências, padrão 3)
+  local ev="$1" mask="$2" n0="$3" lim="$4" passo="${ESPERA_PASSO:-3}" t=0
+  ESPERA_REC=""; ESPERA_ENV=""
+  while [ "$t" -lt "$lim" ]; do
+    if [ -f "$ev" ]; then
+      ESPERA_REC="$(tail -n +"$((n0 + 1))" "$ev" | jq -c --arg c "$mask" 'select(.c == $c and .k == "recebida")' 2>/dev/null | head -n1)"
+      ESPERA_ENV="$(tail -n +"$((n0 + 1))" "$ev" | jq -c --arg c "$mask" 'select(.c == $c and .k == "enviada" and (.status == 200 or .status == 201))' 2>/dev/null | head -n1)"
+      [ -n "$ESPERA_REC" ] && [ -n "$ESPERA_ENV" ] && return 0
+    fi
+    sleep "$passo"; t=$((t + passo))
+    if [ "$((t % 60))" -lt "$passo" ]; then
+      if [ -n "$ESPERA_REC" ]; then info "o bot já recebeu a mensagem; esperando a resposta ($((t / 60)) de $((lim / 60)) min)..."
+      else info "ainda esperando a mensagem ($((t / 60)) de $((lim / 60)) min); na primeira conexão o OpenWA pode demorar a sincronizar..."; fi
+    fi
+  done
+  return 1
+}
+
 fumaca_whatsapp() {
-  local sid st num mask ev n0 t=0 rec="" env=""
+  local sid st num mask ev n0
   sid="$(sessao_id)"; st="$(sessao_status "$sid")"
   [ "$st" = ready ] || { info "teste do WhatsApp pulado: a sessão não está conectada ($st)."; return 0; }
   num="$(jq -r '.geral[0] // ""' "$PASTA/data/access.json")"
   titulo "Teste de fumaça do WhatsApp"
-  info "Mande \"oi\" do número de teste (+$num) para o número do bot. O bot responde com mensagens REAIS"
-  info "(saudação e menu) para esse número."
+  info "Mande \"oi\" (ou qualquer mensagem) do número de teste (+$num) para o número do bot."
+  info "O bot responde com mensagens REAIS (saudação e menu) para esse número."
+  info "Logo depois de conectar, o WhatsApp pode levar alguns minutos para entregar as mensagens ao bot."
   local r="${BOT_TESTE_WHATSAPP:-}"
   if [ -n "$r" ]; then [ "$(sim_nao "$r")" = sim ] || { info "teste do WhatsApp não feito (BOT_TESTE_WHATSAPP)"; return 0; }
   elif [ "$SIM" = 1 ] || [ -z "$TTY" ]; then info "teste do WhatsApp não feito (instalação sem perguntas)"; return 0
   else confirma "Fazer o teste agora?" || { info "teste do WhatsApp não feito"; return 0; }; fi
   mask="${num:0:4}$(printf '%*s' $((${#num} - 8)) '' | tr ' ' '*')${num: -4}"
   ev="$PASTA/data/events.jsonl"; n0="$( [ -f "$ev" ] && wc -l <"$ev" || echo 0)"
-  info "esperando o \"oi\" (até 3 minutos)..."
-  while [ "$t" -lt 180 ]; do
-    if [ -f "$ev" ]; then
-      rec="$(tail -n +"$((n0 + 1))" "$ev" | jq -c --arg c "$mask" 'select(.c == $c and .k == "recebida")' 2>/dev/null | head -n1)"
-      env="$(tail -n +"$((n0 + 1))" "$ev" | jq -c --arg c "$mask" 'select(.c == $c and .k == "enviada" and (.status == 200 or .status == 201))' 2>/dev/null | head -n1)"
-      [ -n "$rec" ] && [ -n "$env" ] && break
-    fi
-    sleep 3; t=$((t + 3))
-  done
-  if [ -n "$rec" ] && [ -n "$env" ]; then ok "WhatsApp: o bot recebeu o \"oi\" e respondeu"; return 0; fi
-  if [ -z "$rec" ]; then aviso "WhatsApp: o \"oi\" não chegou ao bot (o OpenWA ou o webhook falhou)."; mostra_log_falha openwa bot
-  else aviso "WhatsApp: o \"oi\" chegou, mas a resposta do bot não saiu."; mostra_log_falha bot openwa; fi
+  local lim="${BOT_TESTE_ESPERA:-600}"
+  [[ "$lim" =~ ^[0-9]+$ ]] || lim=600
+  info "esperando a mensagem (até $((lim / 60)) minutos; termina assim que o bot responder)..."
+  if espera_oi "$ev" "$mask" "$n0" "$lim"; then ok "WhatsApp: o bot recebeu a mensagem e respondeu"; return 0; fi
+  if [ -z "$ESPERA_REC" ]; then
+    aviso "WhatsApp: nenhuma mensagem do número de teste chegou ao bot em $((lim / 60)) minutos."
+    info "Confira se mandou do número +$num para o número do bot. Se mandou, o OpenWA pode ainda estar sincronizando:"
+    info "o bot responde sozinho quando a mensagem chegar. Para repetir o teste: sudo bash $PASTA/install.sh --conectar"
+    mostra_log_falha openwa bot
+  else
+    aviso "WhatsApp: a mensagem chegou ao bot, mas a resposta não saiu."; mostra_log_falha bot openwa
+  fi
   return 0
 }
 
