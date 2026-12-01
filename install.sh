@@ -29,20 +29,32 @@ LISTEN_PORT=8090
 NTP_BR="a.ntp.br b.ntp.br c.ntp.br"
 
 # ------------------------------------------------------------------ saída
-# Console do Linux (tela da VM, sem SSH) pode estar em modo 8 bits e mostrar "Ã¡" no lugar de "á".
-# ESC % G liga o modo UTF-8 do console; é só para TERM=linux, os outros terminais não são tocados.
-ajusta_console() { if [ -t 2 ] && [ "${TERM:-}" = linux ]; then printf '\033%%G' >&2; fi; }
-ajusta_console
+# Acentos: o console do Linux (tela da VM) e terminais sem UTF-8 mostram "Ã¡" no lugar de "á", e o instalador
+# não tem como saber qual é o terminal de quem está do outro lado. Então só escreve acentos quando o idioma do
+# sistema é UTF-8 e o terminal não é o console do Linux; nos outros casos tira os acentos (instalação, licença).
+# Forçar: BOT_ACENTOS=sim ou BOT_ACENTOS=nao, ou as opções --com-acentos / --sem-acentos.
+SEM_ACENTO=0
+decide_acentos() {
+  case "${BOT_ACENTOS:-}" in sim) SEM_ACENTO=0; return 0 ;; nao) SEM_ACENTO=1; return 0 ;; esac
+  local cm; cm="$(locale charmap 2>/dev/null || true)"
+  case "${cm^^}" in UTF-8|UTF8) SEM_ACENTO=0 ;; *) SEM_ACENTO=1 ;; esac
+  [ "${TERM:-}" != linux ] || SEM_ACENTO=1
+  return 0
+}
+SA_SED='s/á\|à\|â\|ã\|ä/a/g;s/Á\|À\|Â\|Ã\|Ä/A/g;s/é\|è\|ê\|ë/e/g;s/É\|È\|Ê\|Ë/E/g;s/í\|ì\|î\|ï/i/g;s/Í\|Ì\|Î\|Ï/I/g;s/ó\|ò\|ô\|õ\|ö/o/g;s/Ó\|Ò\|Ô\|Õ\|Ö/O/g;s/ú\|ù\|û\|ü/u/g;s/Ú\|Ù\|Û\|Ü/U/g;s/ç/c/g;s/Ç/C/g;s/ñ/n/g;s/Ñ/N/g;s/º/o/g;s/ª/a/g'
+sa() { if [ "$SEM_ACENTO" = 1 ]; then printf '%s' "$1" | LC_ALL=C sed "$SA_SED"; else printf '%s' "$1"; fi; }   # texto
+sa_filtro() { if [ "$SEM_ACENTO" = 1 ]; then LC_ALL=C sed "$SA_SED"; else cat; fi; }                           # entrada padrão
+decide_acentos
 if [ -t 2 ]; then C_OK=$'\e[32m'; C_AV=$'\e[33m'; C_ER=$'\e[31m'; C_T=$'\e[1m'; C_0=$'\e[0m'; else C_OK=; C_AV=; C_ER=; C_T=; C_0=; fi
-titulo() { printf '\n%s== %s%s\n' "$C_T" "$*" "$C_0" >&2; }
-info()   { printf '   %s\n' "$*" >&2; }
-ok()     { printf '%s ok%s %s\n' "$C_OK" "$C_0" "$*" >&2; }
-aviso()  { printf '%s aviso:%s %s\n' "$C_AV" "$C_0" "$*" >&2; }
-erro()   { printf '%s erro:%s %s\n' "$C_ER" "$C_0" "$*" >&2; exit 1; }
+titulo() { printf '\n%s== %s%s\n' "$C_T" "$(sa "$*")" "$C_0" >&2; }
+info()   { printf '   %s\n' "$(sa "$*")" >&2; }
+ok()     { printf '%s ok%s %s\n' "$C_OK" "$C_0" "$(sa "$*")" >&2; }
+aviso()  { printf '%s aviso:%s %s\n' "$C_AV" "$C_0" "$(sa "$*")" >&2; }
+erro()   { printf '%s erro:%s %s\n' "$C_ER" "$C_0" "$(sa "$*")" >&2; exit 1; }
 trap 'printf "%s erro:%s falhou na linha %s: %s\n" "$C_ER" "$C_0" "$LINENO" "$BASH_COMMAND" >&2' ERR
 
 ajuda() {
-  cat >&2 <<'EOF'
+  sa_filtro >&2 <<'EOF'
 Uso: install.sh [ação] [opções]
 
 Ações (sem ação = instalação nova, ou retomada de uma instalação que parou no meio):
@@ -64,7 +76,9 @@ Opções:
   --sem-login            não faz login no GHCR (a imagem já está no Docker desta máquina)
   --sem-parar            no --backup, copia sem parar os serviços
   --nao-mostrar-segredos não mostra senhas nem chaves no fim
-  -y, --sim              não pergunta: usa as variáveis abaixo (e os padrões)
+  --sem-acentos          escreve sem acentos (padrão no console do Linux e quando o idioma não é UTF-8)
+  --com-acentos          escreve com acentos mesmo assim (só se o terminal for UTF-8)
+  -y, --sim             não pergunta: usa as variáveis abaixo (e os padrões)
   -h, --ajuda            esta ajuda
 
 Variáveis para instalar sem perguntas (com -y):
@@ -101,6 +115,8 @@ while [ $# -gt 0 ]; do
     --token-arquivo) TOKEN_ARQ="${2:-}"; shift ;;
     --sem-login) SEM_LOGIN=1 ;;
     --sem-parar) SEM_PARAR=1 ;;
+    --sem-acentos) BOT_ACENTOS=nao; decide_acentos ;;
+    --com-acentos) BOT_ACENTOS=sim; decide_acentos ;;
     --nao-mostrar-segredos) SEM_SEGREDOS=1 ;;
     -y|--sim) SIM=1 ;;
     -h|--ajuda|--help) ajuda; exit 0 ;;
@@ -123,7 +139,7 @@ pergunta() { # pergunta VAR "texto" "padrão"   (variável já preenchida = não
     [ -n "$padrao" ] || [ "${PODE_VAZIO:-0}" = 1 ] || erro "falta $var (sem terminal para perguntar; use a variável $var)"
     printf -v "$var" '%s' "$padrao"; return 0
   fi
-  if [ -n "$padrao" ]; then printf '%s [%s]: ' "$texto" "$padrao" >"$TTY"; else printf '%s: ' "$texto" >"$TTY"; fi
+  if [ -n "$padrao" ]; then printf '%s [%s]: ' "$(sa "$texto")" "$(sa "$padrao")" >"$TTY"; else printf '%s: ' "$(sa "$texto")" >"$TTY"; fi
   IFS= read -r resp <"$TTY" || true
   printf -v "$var" '%s' "${resp:-$padrao}"
 }
@@ -132,7 +148,7 @@ pergunta_secreta() { # pergunta_secreta VAR "texto"
   local var="$1" texto="$2" resp
   if [ -n "${!var:-}" ]; then return 0; fi
   [ -n "$TTY" ] || erro "sem terminal para pedir: $texto"
-  printf '%s: ' "$texto" >"$TTY"
+  printf '%s: ' "$(sa "$texto")" >"$TTY"
   IFS= read -rs resp <"$TTY" || true
   printf '\n' >"$TTY"
   printf -v "$var" '%s' "$resp"
@@ -140,7 +156,7 @@ pergunta_secreta() { # pergunta_secreta VAR "texto"
 confirma() { # confirma "texto" [padrão s|n]
   local r padrao="${2:-s}"
   if [ "$SIM" = 1 ] || [ -z "$TTY" ]; then [ "$padrao" = s ]; return; fi
-  if [ "$padrao" = s ]; then printf '%s [S/n]: ' "$1" >"$TTY"; else printf '%s [s/N]: ' "$1" >"$TTY"; fi
+  if [ "$padrao" = s ]; then printf '%s [S/n]: ' "$(sa "$1")" >"$TTY"; else printf '%s [s/N]: ' "$(sa "$1")" >"$TTY"; fi
   IFS= read -r r <"$TTY" || true
   if [ "$padrao" = s ]; then [[ ! "$r" =~ ^[nN] ]]; else [[ "$r" =~ ^[sSyY] ]]; fi
 }
@@ -233,8 +249,9 @@ licenca_confere() {
       if [ "$cod" = 200 ] && grep -Eq '"ok": ?true' <<<"$corpo"; then
         # recursos do plano: decidem o que o questionário pergunta (Chatwoot e agenda)
         LIC_CONHECIDO=1
-        LIC_AGENDA=$(grep -Eo '"agenda": ?true' <<<"$corpo" | wc -l)
-        LIC_CHATWOOT=$(grep -Eo '"chatwoot": ?true' <<<"$corpo" | wc -l)
+        # grep sai com 1 quando o recurso não está no plano; com pipefail isso derrubava o instalador
+        LIC_AGENDA=$({ grep -Eo '"agenda": ?true' <<<"$corpo" || true; } | wc -l)
+        LIC_CHATWOOT=$({ grep -Eo '"chatwoot": ?true' <<<"$corpo" || true; } | wc -l)
         # token do GHCR: entregue só para esta instalação com serial válido (sem eco, sem arquivo)
         GHCR_TOKEN_DIRETO="$(curl -s -m 20 -H 'Content-Type: application/json' \
           --data-binary "{\"serial\":\"$BOT_SERIAL\",\"instalacao\":\"$inst\"}" "$url/api/v1/baixar" \
@@ -329,7 +346,7 @@ etapa() { # etapa nome função  (mostra a barra e a fase; pula se já feita; ma
   local nome="${ETAPA_NOME[$n]:-$n}" pos=0 i total="${#ETAPAS_PLANO[@]}"
   for i in "${!ETAPAS_PLANO[@]}"; do [ "${ETAPAS_PLANO[$i]}" = "$n" ] && pos=$((i + 1)); done
   if etapa_feita "$n"; then info "$(barra "$(feitas_do_plano)" "$total")  $nome: já feita"; return 0; fi
-  printf '\n%s%s  %s (%s de %s)%s\n' "$C_T" "$(barra "$(feitas_do_plano)" "$total")" "$nome" "$pos" "$total" "$C_0" >&2
+  printf '\n%s%s  %s (%s de %s)%s\n' "$C_T" "$(barra "$(feitas_do_plano)" "$total")" "$(sa "$nome")" "$pos" "$total" "$C_0" >&2
   "$@"
   marca_etapa "$n"
 }
@@ -377,7 +394,7 @@ espera_saude() { # espera_saude serviço segundos
 mostra_log_falha() { # mostra_log_falha serviço...
   local s
   for s in "$@"; do
-    printf '\n--- últimas linhas do log de %s (mascarado) ---\n' "$s" >&2
+    printf '\n--- %s ---\n' "$(sa "últimas linhas do log de $s (mascarado)")" >&2
     dc logs --no-color --tail 30 "$s" 2>&1 | mascara >&2 || true
   done
 }
@@ -488,7 +505,7 @@ questionario() {
   PORTAS_USADAS=" $BOT_PAINEL_PORTA "
 
   if [ -z "${BOT_ACESSO:-}" ]; then
-    cat >"$SAIDA_TTY" <<'EOF'
+    sa_filtro >"$SAIDA_TTY" <<'EOF'
 
 Como o painel (e o Chatwoot e a agenda, se houver) vai ser acessado?
   1) Rede local, com firewall (padrão)
@@ -523,7 +540,7 @@ EOF
   esac
 
   if [ -z "${BOT_MOTOR:-}" ]; then
-    cat >"$SAIDA_TTY" <<'EOF'
+    sa_filtro >"$SAIDA_TTY" <<'EOF'
 
 Motor do WhatsApp no OpenWA:
   1) Baileys (padrão)   leve, sem navegador (recomendado)
@@ -618,13 +635,13 @@ EOF
   fi
 
   # ---- aviso de banimento (não impede a instalação)
-  printf '%s\n' "$AVISO_BAN" >"$SAIDA_TTY"
+  printf '%s\n' "$AVISO_BAN" | sa_filtro >"$SAIDA_TTY"
   if [ "$SIM" = 1 ] || [ -z "$TTY" ]; then
     if [ "$(sim_nao "${BOT_LI_AVISO:-}")" = sim ]; then BOT_LI_AVISO=sim
     else BOT_LI_AVISO=nao; aviso "instalação sem perguntas: leitura do aviso não confirmada (BOT_LI_AVISO=sim confirma)."; fi
   else
     local li=""
-    printf 'Digite "li" para confirmar que leu o aviso e o termo: ' >"$TTY"
+    printf '%s' 'Digite "li" para confirmar que leu o aviso e o termo: ' >"$TTY"
     IFS= read -r li <"$TTY" || true
     if [[ "${li,,}" =~ ^li$|^sim$|^s$ ]]; then BOT_LI_AVISO=sim; else BOT_LI_AVISO=nao; aviso "leitura não confirmada; a instalação continua."; fi
   fi
@@ -1187,7 +1204,8 @@ conectar_whatsapp() {
   modo="${BOT_CONECTAR:-}"
   if [ -z "$modo" ]; then
     if [ "$SIM" = 1 ] || [ -z "$TTY" ]; then modo=depois; else
-      cat >"$TTY" <<'EOF'
+      [ "$SEM_ACENTO" != 1 ] || [ "${TERM:-}" != linux ] || aviso "neste console o QR Code pode sair torto: o código de 8 letras (opção 2) funciona em qualquer tela."
+      sa_filtro >"$TTY" <<'EOF'
 Como ligar o número do WhatsApp ao bot?
   1) QR Code aqui no terminal (padrão): WhatsApp > Aparelhos conectados > Conectar aparelho
   2) Código de 8 letras: WhatsApp > Aparelhos conectados > Conectar com número de telefone
@@ -1206,7 +1224,7 @@ EOF
     ow POST "/api/sessions/$sid/pairing-code" "$(jq -nc --arg p "$fone" '{phoneNumber: $p}')"
     local cod; cod="$(ow_json .pairingCode)"; local c2="$OW_COD"; ow_fim
     [ "$c2" = 201 ] || [ "$c2" = 200 ] || erro "o OpenWA não gerou o código (HTTP $c2). Tente o QR: --conectar"
-    printf '\n   Código de pareamento: %s%s%s\n\n' "$C_T" "$cod" "$C_0" >"$SAIDA_TTY"
+    printf '\n   %s: %s%s%s\n\n' "$(sa "Código de pareamento")" "$C_T" "$cod" "$C_0" >"$SAIDA_TTY"
   fi
   t=0
   while [ "$t" -lt 300 ]; do
@@ -1223,8 +1241,9 @@ EOF
             local txt; txt="$(zbarimg -q --raw "$png" 2>/dev/null | head -n1)" || true
             if [ -n "$txt" ]; then
               printf '\e[2J\e[H' >"$SAIDA_TTY"
-              printf 'Escaneie com o WhatsApp do número do bot (Aparelhos conectados > Conectar aparelho).\nO código muda sozinho a cada ~20 s. Esperando a conexão...\n\n' >"$SAIDA_TTY"
-              qrencode -t ANSIUTF8 -m 2 "$txt" >"$SAIDA_TTY"
+              printf 'Escaneie com o WhatsApp do número do bot (Aparelhos conectados > Conectar aparelho).\nO código muda sozinho a cada ~20 s. Esperando a conexão...\n\n' | sa_filtro >"$SAIDA_TTY"
+              # sem UTF-8 no terminal, os blocos do QR saem quebrados: usa o modo só com cores (ANSI)
+              if [ "$SEM_ACENTO" = 1 ]; then qrencode -t ANSI -m 2 "$txt" >"$SAIDA_TTY"; else qrencode -t ANSIUTF8 -m 2 "$txt" >"$SAIDA_TTY"; fi
               rm -f "$png"
             else
               aviso "não consegui desenhar o QR no terminal; a imagem está em $png"
@@ -1348,15 +1367,15 @@ mostra_resumo() {
   local senha=""
   titulo "Pronto"
   info "Resumo da instalação: $PASTA/INSTALACAO.md (também no painel, aba Ajuda)"
-  grep -E '^- (Painel do bot:|Chatwoot: http|Agenda \(Easy)' "$PASTA/INSTALACAO.md" | sed 's/^- /   /' >&2 || true
+  grep -E '^- (Painel do bot:|Chatwoot: http|Agenda \(Easy)' "$PASTA/INSTALACAO.md" | sed 's/^- /   /' | sa_filtro >&2 || true
   if [ -f "$PASTA/data/admin_initial.txt" ]; then
     senha="$(awk -F': ' '/^senha:/{print $2}' "$PASTA/data/admin_initial.txt")"
     if [ "$SEM_SEGREDOS" = 1 ]; then info "Painel: usuário admin, senha provisória em $PASTA/data/admin_initial.txt"
     else info "Painel: usuário admin, senha provisória: $senha (troque no primeiro acesso)"; fi
   fi
   if [ "$SEM_SEGREDOS" != 1 ]; then
-    [ ! -f "$PASTA/segredos/chatwoot_admin.txt" ] || { info "Chatwoot:"; sed 's/^/     /' "$PASTA/segredos/chatwoot_admin.txt" >&2; }
-    [ ! -f "$PASTA/segredos/agenda_admin.txt" ] || { info "Agenda:"; sed 's/^/     /' "$PASTA/segredos/agenda_admin.txt" >&2; }
+    [ ! -f "$PASTA/segredos/chatwoot_admin.txt" ] || { info "Chatwoot:"; sed 's/^/     /' "$PASTA/segredos/chatwoot_admin.txt" | sa_filtro >&2; }
+    [ ! -f "$PASTA/segredos/agenda_admin.txt" ] || { info "Agenda:"; sed 's/^/     /' "$PASTA/segredos/agenda_admin.txt" | sa_filtro >&2; }
     info "Chave admin do OpenWA: $(env_get OPENWA_MASTER_KEY)   (de novo: --mostrar-chave)"
   else
     if [ "$(env_get CHATWOOT)" = sim ] || [ "$(env_get AGENDA)" = sim ]; then info "Senhas do Chatwoot e da agenda: $PASTA/segredos/"; fi
